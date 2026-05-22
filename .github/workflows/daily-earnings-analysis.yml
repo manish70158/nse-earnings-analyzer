@@ -18,6 +18,14 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Restore tracking file from cache
+        uses: actions/cache/restore@v4
+        with:
+          path: last_analyzed.json
+          key: earnings-tracking-${{ github.run_id }}
+          restore-keys: |
+            earnings-tracking-
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -34,6 +42,13 @@ jobs:
           python nse_earnings_analyzer.py
         env:
           TZ: Asia/Kolkata
+
+      - name: Save tracking file to cache
+        uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: last_analyzed.json
+          key: earnings-tracking-${{ github.run_id }}
 
       - name: Get current date
         id: date
@@ -57,8 +72,8 @@ jobs:
           # Move Excel files to reports directory
           mv NSE_Earnings_Analysis_*.xlsx reports/ 2>/dev/null || true
 
-          # Add and commit if there are changes
-          git add reports/
+          # Add reports and tracking file
+          git add reports/ last_analyzed.json
 
           if git diff --staged --quiet; then
             echo "No new earnings reports to commit"
@@ -74,6 +89,7 @@ jobs:
           echo "# NSE Earnings Analysis Report" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Date:** ${{ steps.date.outputs.date }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Data Source:** NSE Website + Yahoo Finance" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
           if [ -f NSE_Earnings_Analysis_*.xlsx ]; then
@@ -81,6 +97,9 @@ jobs:
             echo "" >> $GITHUB_STEP_SUMMARY
             echo "**Generated Files:**" >> $GITHUB_STEP_SUMMARY
             ls -lh NSE_Earnings_Analysis_*.xlsx >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "📥 Download the report from the Artifacts section below" >> $GITHUB_STEP_SUMMARY
           else
             echo "⚠️ No analysis files generated" >> $GITHUB_STEP_SUMMARY
+            echo "This may happen if no new earnings were found or all stocks were already analyzed" >> $GITHUB_STEP_SUMMARY
           fi
