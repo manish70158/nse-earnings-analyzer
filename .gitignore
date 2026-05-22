@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Local Excel files (reports/ folder is committed via GitHub Actions)
+NSE_Earnings_Analysis_*.xlsx
+!reports/*.xlsx
+
+# Logs
+logs/
+*.log
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Local scheduler files (not needed in GitHub)
+*.plist
+run_earnings_analyzer.sh
+setup_scheduler.sh
+install_scheduler.sh
+uninstall_scheduler.sh
+
+# Environment variables
+.env
+.env.local

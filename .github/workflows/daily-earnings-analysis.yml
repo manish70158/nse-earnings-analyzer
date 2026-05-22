@@ -1,0 +1,86 @@
+name: NSE Daily Earnings Analysis
+
+on:
+  # Run daily at 3:30 AM UTC (9:00 AM IST)
+  schedule:
+    - cron: '30 3 * * *'
+
+  # Allow manual trigger from GitHub UI
+  workflow_dispatch:
+
+jobs:
+  analyze-earnings:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run NSE Earnings Analyzer
+        run: |
+          python nse_earnings_analyzer.py
+        env:
+          TZ: Asia/Kolkata
+
+      - name: Get current date
+        id: date
+        run: echo "date=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
+
+      - name: Upload Excel Report as Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: earnings-report-${{ steps.date.outputs.date }}
+          path: NSE_Earnings_Analysis_*.xlsx
+          retention-days: 90
+
+      - name: Commit and Push Results (Optional)
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+
+          # Create reports directory if it doesn't exist
+          mkdir -p reports
+
+          # Move Excel files to reports directory
+          mv NSE_Earnings_Analysis_*.xlsx reports/ 2>/dev/null || true
+
+          # Add and commit if there are changes
+          git add reports/
+
+          if git diff --staged --quiet; then
+            echo "No new earnings reports to commit"
+          else
+            git commit -m "📊 Daily earnings analysis - ${{ steps.date.outputs.date }}"
+            git push
+          fi
+        continue-on-error: true
+
+      - name: Create Job Summary
+        if: always()
+        run: |
+          echo "# NSE Earnings Analysis Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Date:** ${{ steps.date.outputs.date }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          if [ -f NSE_Earnings_Analysis_*.xlsx ]; then
+            echo "✅ Analysis completed successfully!" >> $GITHUB_STEP_SUMMARY
+            echo "" >> $GITHUB_STEP_SUMMARY
+            echo "**Generated Files:**" >> $GITHUB_STEP_SUMMARY
+            ls -lh NSE_Earnings_Analysis_*.xlsx >> $GITHUB_STEP_SUMMARY
+          else
+            echo "⚠️ No analysis files generated" >> $GITHUB_STEP_SUMMARY
+          fi
