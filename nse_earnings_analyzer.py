@@ -2,31 +2,262 @@
 """
 NSE Earnings Analyzer
 Fetches recent quarterly earnings data for NSE stocks and generates comprehensive analysis
+Now with NSE website integration for real-time earnings announcements
 """
 
 import yfinance as yf
 import pandas as pd
 from datetime import datetime, timedelta
 import pytz
+import json
+import os
 import warnings
+import requests
+from bs4 import BeautifulSoup
+import time
 warnings.filterwarnings('ignore')
 
 class NSEEarningsAnalyzer:
-    def __init__(self):
-        # Major NSE stocks to analyze (add more as needed)
-        self.nse_stocks = [
-            'RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'INFY.NS', 'ICICIBANK.NS',
-            'HINDUNILVR.NS', 'SBIN.NS', 'BHARTIARTL.NS', 'ITC.NS', 'KOTAKBANK.NS',
-            'LT.NS', 'AXISBANK.NS', 'ASIANPAINT.NS', 'MARUTI.NS', 'TITAN.NS',
-            'SUNPHARMA.NS', 'WIPRO.NS', 'ULTRACEMCO.NS', 'NESTLEIND.NS', 'BAJFINANCE.NS',
-            'HCLTECH.NS', 'TECHM.NS', 'POWERGRID.NS', 'NTPC.NS', 'ONGC.NS',
-            'TATAMOTORS.NS', 'TATASTEEL.NS', 'ADANIPORTS.NS', 'JSWSTEEL.NS', 'HINDALCO.NS'
-        ]
+    def __init__(self, tracking_file='last_analyzed.json', use_nse_api=True, stocks_list_file='nse_stocks_list.json'):
+        # Load comprehensive fallback stock list from file
+        self.stocks_list_file = stocks_list_file
+        self.fallback_stocks = self.load_fallback_stocks()
+
+        self.nse_stocks = []
+        self.use_nse_api = use_nse_api
         self.earnings_data = {}
+        self.tracking_file = tracking_file
+        self.last_analyzed = self.load_tracking_data()
+
+        # NSE API headers to mimic browser request
+        self.nse_headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Accept': 'application/json, text/plain, */*',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'Connection': 'keep-alive',
+        }
+        self.nse_session = None
+
+    def load_fallback_stocks(self):
+        """Load comprehensive NSE stock list from file"""
+        try:
+            if os.path.exists(self.stocks_list_file):
+                with open(self.stocks_list_file, 'r') as f:
+                    data = json.load(f)
+                    stocks = data.get('stocks', [])
+                    print(f"✓ Loaded {len(stocks)} stocks from {self.stocks_list_file}")
+                    return stocks
+            else:
+                print(f"⚠ Stock list file not found: {self.stocks_list_file}")
+                print("  Run: python3 fetch_nse_stocks_list.py")
+                # Minimal fallback of major stocks
+                return [
+                    'RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'INFY.NS', 'ICICIBANK.NS',
+                    'HINDUNILVR.NS', 'SBIN.NS', 'BHARTIARTL.NS', 'ITC.NS', 'KOTAKBANK.NS',
+                    'LT.NS', 'AXISBANK.NS', 'ASIANPAINT.NS', 'MARUTI.NS', 'TITAN.NS',
+                    'SUNPHARMA.NS', 'WIPRO.NS', 'ULTRACEMCO.NS', 'NESTLEIND.NS', 'BAJFINANCE.NS',
+                    'HCLTECH.NS', 'TECHM.NS', 'POWERGRID.NS', 'NTPC.NS', 'ONGC.NS',
+                    'TATAMOTORS.NS', 'TATASTEEL.NS', 'ADANIPORTS.NS', 'JSWSTEEL.NS', 'HINDALCO.NS'
+                ]
+        except Exception as e:
+            print(f"⚠ Error loading stock list: {e}")
+            # Return minimal fallback
+            return [
+                'RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'INFY.NS', 'ICICIBANK.NS',
+                'HINDUNILVR.NS', 'SBIN.NS', 'BHARTIARTL.NS', 'ITC.NS', 'KOTAKBANK.NS',
+            ]
+
+    def load_tracking_data(self):
+        """Load previously analyzed earnings dates from tracking file"""
+        if os.path.exists(self.tracking_file):
+            try:
+                with open(self.tracking_file, 'r') as f:
+                    data = json.load(f)
+                    # Convert string dates back to datetime
+                    return {
+                        ticker: datetime.fromisoformat(date).replace(tzinfo=pytz.UTC)
+                        for ticker, date in data.items()
+                    }
+            except Exception as e:
+                print(f"Warning: Could not load tracking file: {e}")
+                return {}
+        return {}
+
+    def save_tracking_data(self, new_earnings):
+        """Save analyzed earnings dates to tracking file"""
+        try:
+            # Merge with existing data
+            tracking_data = self.last_analyzed.copy()
+
+            for stock_data in new_earnings:
+                ticker = stock_data['ticker']
+                earnings_date = stock_data['earnings_date']
+
+                # Update if this is a newer earnings date
+                if ticker not in tracking_data or earnings_date > tracking_data[ticker]:
+                    tracking_data[ticker] = earnings_date
+
+            # Convert datetime to string for JSON serialization
+            data_to_save = {
+                ticker: date.isoformat()
+                for ticker, date in tracking_data.items()
+            }
+
+            with open(self.tracking_file, 'w') as f:
+                json.dump(data_to_save, f, indent=2)
+
+            print(f"✓ Tracking data updated: {self.tracking_file}")
+        except Exception as e:
+            print(f"Warning: Could not save tracking file: {e}")
+
+    def init_nse_session(self):
+        """Initialize NSE session with cookies"""
+        if self.nse_session is None:
+            self.nse_session = requests.Session()
+            # Get cookies by visiting NSE homepage first
+            try:
+                self.nse_session.get('https://www.nseindia.com', headers=self.nse_headers, timeout=10)
+                time.sleep(1)  # Small delay to avoid rate limiting
+            except Exception as e:
+                print(f"Warning: Could not initialize NSE session: {e}")
+        return self.nse_session
+
+    def fetch_nse_results_calendar(self, days_back=90):
+        """Fetch financial results calendar from NSE website"""
+        print("\n📡 Fetching earnings calendar from NSE website...")
+
+        stocks_from_nse = []
+        session = self.init_nse_session()
+        if session is None:
+            print("⚠ Could not establish NSE session, using fallback stock list")
+            return None
+
+        try:
+            # NSE API endpoint for corporate announcements
+            # Filter for financial results
+            from_date = (datetime.now() - timedelta(days=days_back)).strftime('%d-%m-%Y')
+            to_date = datetime.now().strftime('%d-%m-%Y')
+
+            # Try multiple NSE endpoints
+            endpoints_to_try = [
+                # Corporate announcements API
+                f'https://www.nseindia.com/api/corporates-corporateActions?index=equities&from_date={from_date}&to_date={to_date}',
+                # Results calendar
+                'https://www.nseindia.com/api/results-announcements',
+            ]
+
+            for endpoint in endpoints_to_try:
+                try:
+                    print(f"  Trying endpoint: {endpoint.split('/')[-1]}...")
+                    response = session.get(endpoint, headers=self.nse_headers, timeout=15)
+
+                    if response.status_code == 200:
+                        data = response.json()
+
+                        # Parse response based on endpoint structure
+                        if isinstance(data, list):
+                            announcements = data
+                        elif isinstance(data, dict):
+                            announcements = data.get('data', []) or data.get('results', [])
+                        else:
+                            continue
+
+                        print(f"  ✓ Found {len(announcements)} announcements")
+
+                        # Extract unique stock symbols
+                        for item in announcements:
+                            # Different endpoints have different structures
+                            symbol = (item.get('symbol') or
+                                    item.get('sm_name') or
+                                    item.get('companyName', '')).strip()
+
+                            # Filter for result-related announcements
+                            subject = str(item.get('subject', '') or
+                                        item.get('desc', '') or
+                                        item.get('purpose', '')).lower()
+
+                            is_result = any(keyword in subject for keyword in [
+                                'result', 'financial', 'quarterly', 'annual',
+                                'earning', 'q1', 'q2', 'q3', 'q4', 'fy'
+                            ])
+
+                            if symbol and is_result:
+                                # Convert to Yahoo Finance format
+                                yf_symbol = f"{symbol}.NS"
+                                if yf_symbol not in stocks_from_nse:
+                                    stocks_from_nse.append(yf_symbol)
+                                    print(f"    📊 {symbol}")
+
+                        if stocks_from_nse:
+                            break  # Success, no need to try other endpoints
+
+                    time.sleep(1)  # Rate limiting
+
+                except Exception as e:
+                    print(f"  ✗ Error with endpoint: {str(e)[:50]}")
+                    continue
+
+            # Alternative: Scrape NSE results page if API doesn't work
+            if not stocks_from_nse:
+                print("  Attempting to scrape NSE results page...")
+                stocks_from_nse = self.scrape_nse_results_page(session, days_back)
+
+        except Exception as e:
+            print(f"⚠ Error fetching from NSE: {str(e)}")
+            return None
+
+        if stocks_from_nse:
+            print(f"\n✓ Successfully fetched {len(stocks_from_nse)} stocks from NSE")
+            return list(set(stocks_from_nse))  # Remove duplicates
+        else:
+            print("⚠ No results found from NSE, will use fallback list")
+            return None
+
+    def scrape_nse_results_page(self, session, days_back=90):
+        """Fallback: Scrape NSE financial results page"""
+        stocks = []
+        try:
+            # NSE financial results page
+            url = 'https://www.nseindia.com/companies-listing/corporate-filings-financial-results'
+            response = session.get(url, headers=self.nse_headers, timeout=15)
+
+            if response.status_code == 200:
+                soup = BeautifulSoup(response.content, 'html.parser')
+
+                # Look for stock symbols in the page
+                # This is a simplified approach - adjust based on actual page structure
+                links = soup.find_all('a', href=True)
+                for link in links:
+                    text = link.get_text().strip()
+                    # NSE symbols are typically uppercase letters
+                    if text and text.isupper() and len(text) <= 20 and text.isalpha():
+                        stocks.append(f"{text}.NS")
+
+                print(f"  ✓ Scraped {len(stocks)} symbols from results page")
+
+        except Exception as e:
+            print(f"  ✗ Error scraping NSE page: {str(e)[:50]}")
+
+        return stocks
 
     def fetch_recent_earnings(self, days_back=90):
         """Fetch stocks that reported earnings in the last N days"""
-        print(f"Fetching earnings data for {len(self.nse_stocks)} NSE stocks...")
+
+        # First, try to get stocks from NSE website if enabled
+        if self.use_nse_api:
+            nse_stocks = self.fetch_nse_results_calendar(days_back)
+            if nse_stocks:
+                self.nse_stocks = nse_stocks
+                print(f"\n✓ Using {len(self.nse_stocks)} stocks from NSE")
+            else:
+                self.nse_stocks = self.fallback_stocks
+                print(f"\n⚠ Using fallback list of {len(self.nse_stocks)} stocks")
+        else:
+            self.nse_stocks = self.fallback_stocks
+            print(f"\nUsing fallback list of {len(self.nse_stocks)} stocks")
+
+        print(f"\n📊 Analyzing earnings data for {len(self.nse_stocks)} NSE stocks...")
         cutoff_date = datetime.now(pytz.UTC) - timedelta(days=days_back)
 
         stocks_with_earnings = []
@@ -45,8 +276,16 @@ class NSEEarningsAnalyzer:
                     # Get the most recent earnings date
                     latest_earnings_date = earnings_dates.index[0]
 
+                    # Check if within cutoff date
                     if latest_earnings_date >= cutoff_date:
-                        print("✓ Recent earnings found")
+                        # Check if already analyzed
+                        if ticker in self.last_analyzed:
+                            last_date = self.last_analyzed[ticker]
+                            if latest_earnings_date <= last_date:
+                                print("⊘ Already analyzed")
+                                continue
+
+                        print("✓ New earnings found")
                         stocks_with_earnings.append({
                             'ticker': ticker,
                             'name': stock.info.get('longName', ticker),
@@ -215,28 +454,34 @@ class NSEEarningsAnalyzer:
         return filename
 
 def main():
-    analyzer = NSEEarningsAnalyzer()
+    analyzer = NSEEarningsAnalyzer(use_nse_api=True)
 
     print("=" * 70)
     print("NSE EARNINGS ANALYZER")
+    print("With Real-Time NSE Website Integration")
     print("=" * 70)
 
     # Fetch stocks with recent earnings (last 90 days)
     stocks_with_earnings = analyzer.fetch_recent_earnings(days_back=90)
 
     if not stocks_with_earnings:
-        print("\n⚠ No stocks found with recent earnings in the last 90 days.")
-        print("Try increasing the days_back parameter or checking the stock list.")
+        print("\n⚠ No new earnings found.")
+        print("All stocks with recent earnings have already been analyzed.")
+        print("Check the tracking file (last_analyzed.json) for details.")
         return
 
-    print(f"\n✓ Found {len(stocks_with_earnings)} stocks with recent earnings\n")
+    print(f"\n✓ Found {len(stocks_with_earnings)} stocks with NEW earnings\n")
 
     # Generate Excel report
     filename = f"NSE_Earnings_Analysis_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
     analyzer.generate_excel_report(stocks_with_earnings, filename)
 
+    # Save tracking data to avoid duplicates in future runs
+    analyzer.save_tracking_data(stocks_with_earnings)
+
     print("\n" + "=" * 70)
     print(f"Analysis complete! Check {filename}")
+    print(f"Tracked {len(stocks_with_earnings)} new earnings in {analyzer.tracking_file}")
     print("=" * 70)
 
 if __name__ == "__main__":

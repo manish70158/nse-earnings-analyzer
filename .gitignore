@@ -15,6 +15,11 @@ build/
 NSE_Earnings_Analysis_*.xlsx
 !reports/*.xlsx
 
+# Test files
+test_tracking.json
+
+# Note: last_analyzed.json is version controlled to track analysis history
+
 # Logs
 logs/
 *.log
